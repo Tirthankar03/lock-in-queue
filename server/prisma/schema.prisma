@@ -1,0 +1,70 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EventStatus {
+  UPCOMING
+  WAITING_ROOM
+  BOOKING_OPEN
+  SOLD_OUT
+  COMPLETED
+}
+
+enum QueueStatus {
+  WAITING
+  ELIGIBLE
+  BOOKED
+  EXPIRED
+  SKIPPED
+}
+
+model Event {
+  id                     String       @id @default(uuid())
+  name                   String
+  venue                  String
+  description            String?
+  eventDate              DateTime
+  ticketCount            Int
+  ticketsRemaining       Int
+  status                 EventStatus  @default(UPCOMING)
+  waitingRoomSeconds     Int?
+  waitingRoomEndsAt      DateTime?
+  admissionWindowSeconds Int          @default(8)
+  admissionWindowEndsAt  DateTime?
+  admissionProcessed     Boolean      @default(false)
+  lockDurationSeconds    Int?
+  currentServingNumber   Int          @default(0)
+  createdAt              DateTime     @default(now())
+  queueEntries           QueueEntry[]
+}
+
+model QueueEntry {
+  id          String      @id @default(uuid())
+  eventId     String
+  event       Event       @relation(fields: [eventId], references: [id])
+  sessionId   String
+  queueNumber Int?
+  status      QueueStatus @default(WAITING)
+  joinedAt    DateTime    @default(now())
+  ticketLock  TicketLock?
+
+  @@unique([eventId, sessionId])
+  @@index([eventId, status])
+  @@index([eventId, queueNumber])
+}
+
+model TicketLock {
+  id           String     @id @default(uuid())
+  queueEntryId String     @unique
+  queueEntry   QueueEntry @relation(fields: [queueEntryId], references: [id])
+  lockedUntil  DateTime
+  active       Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+
+  @@index([active, lockedUntil])
+}
