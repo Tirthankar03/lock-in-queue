@@ -395,12 +395,15 @@ client/src/
 
 ## Booking watcher utility (Playwright)
 
-`server/src/scripts/watch-booking.mjs` is a standalone dev tool, unrelated to the app's runtime — it drives a real browser to tell you the instant a countdown ends and "Book Now" appears, and can click it for you with a human-like mouse motion.
+`server/src/scripts/watch-booking.mjs` is a standalone dev/automation tool, unrelated to the app's runtime — it connects to Chrome via CDP, watches tab(s) for a target phrase (e.g. "Book Now"), notifies you, and can click with human-like mouse movement and anti-bot init scripts.
 
 ```bash
 cd server
-node src/scripts/watch-booking.mjs open     # launches a browser you can navigate freely
-node src/scripts/watch-booking.mjs watch    # only now does it start watching for Book Now
+node src/scripts/watch-booking.mjs open-chrome   # or: open (isolated Chromium)
+node src/scripts/watch-booking.mjs list-tabs     # see open tabs
+node src/scripts/watch-booking.mjs watch --url-match localhost:5173
 ```
 
-Full details, flags, and how the detection/mouse-movement logic works: **[WATCH_BOOKING.md](WATCH_BOOKING.md)**.
+For **external ticketing sites**, start Chrome with `--remote-debugging-port=9222`, log in manually, then run `watch` with `--cdp-url` and `--url-match`. Use `--no-click` first to verify detection.
+
+Full CLI, Chrome setup, multi-tab support, stealth, and mouse behavior: **[WATCH_BOOKING.md](WATCH_BOOKING.md)**.

@@ -8,124 +8,230 @@ It lives at `server/src/scripts/watch-booking.mjs` and is completely separate fr
 
 The ticketing platform's waiting-room countdown can run for anywhere from a few seconds (demo) to much longer (a more realistic simulation). Rather than babysitting a browser tab, this tool watches it for you and reacts the moment the state actually changes — using the browser's own DOM-change notifications, not a dumb timer.
 
+The same tooling works against **external ticketing sites** when you connect to your real Chrome (logged-in sessions, extensions, natural fingerprint).
+
 ## Prerequisites
 
-- `playwright` and `node-notifier` are already installed as dev dependencies of the `server` workspace (added when this tool was built). If you ever need to reinstall:
+- `playwright` and `node-notifier` are already installed as dev dependencies of the `server` workspace. If you ever need to reinstall:
   ```bash
   npm install
   npx playwright install chromium
   ```
-- The app's dev servers running (`npm run dev` from the repo root) — client on `http://localhost:5173`, server on `http://localhost:4000` by default.
+- For the local demo: app dev servers running (`npm run dev`) — client on `http://localhost:5173`, server on `http://localhost:4000`.
+- For external sites: Google Chrome installed, started with remote debugging enabled (see below).
 
-## The two-command workflow
-
-The tool is deliberately split into two independent commands so you keep full manual control of the browser, and nothing starts watching until you explicitly say so.
-
-### 1. `open` — launch a browser you drive yourself
+## Quick start (local demo)
 
 ```bash
 cd server
 node src/scripts/watch-booking.mjs open
+# navigate to your event's countdown page in the browser
+node src/scripts/watch-booking.mjs watch --url-match localhost:5173
 ```
 
-- Launches Playwright's bundled Chromium in its **own isolated profile** (a folder under your OS temp directory), with Chrome's remote debugging port enabled (`9222` by default).
-- Using an isolated profile means it never conflicts with, or needs you to close, your regular Chrome/Edge — there's no "fully quit your browser and relaunch it with a flag" step.
-- Opens on `/` (the events list) — it does **not** jump straight to any event page.
-- The command then **exits immediately** (exit code 0). The browser process is spawned detached (`child_process.spawn(..., { detached: true }); child.unref()`), so it keeps running completely independent of the Node process that launched it — closing the terminal, or even the whole `open` invocation finishing, doesn't touch the browser.
-- From here, navigate freely: browse the events list, open the event you care about, check other tabs, whatever — at your own pace, with no script watching anything yet.
+## Connecting to your real Chrome
 
-### 2. `watch` — start looking, only when you say so
+Chrome only exposes the Chrome DevTools Protocol (CDP) if it was **started with a debugging port**. There is no way to attach to a Chrome instance that was launched without this flag.
+
+### Option A — Start Chrome yourself (recommended for external sites)
+
+Create a shortcut or run once in PowerShell:
+
+```powershell
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+```
+
+Browse normally — log into Ticketmaster, open event tabs, etc. Then connect the watcher:
 
 ```bash
+node src/scripts/watch-booking.mjs list-tabs --cdp-url http://127.0.0.1:9222
+node src/scripts/watch-booking.mjs watch --cdp-url http://127.0.0.1:9222 --url-match ticketmaster --text "find tickets"
+```
+
+**Note:** If Chrome is already running without the debug flag, close all Chrome windows first, then relaunch with the flag above. Alternatively use `open-chrome --profile isolated` for a separate profile.
+
+### Option B — Helper launcher
+
+```bash
+node src/scripts/watch-booking.mjs open-chrome --cdp-port 9222
+node src/scripts/watch-booking.mjs watch --cdp-port 9222
+```
+
+- `--profile default` (default): uses your normal Chrome profile — logins and extensions available. Chrome must not already be running without the debug flag.
+- `--profile isolated`: separate temp profile, like Playwright's bundled Chromium but using system Chrome.
+
+### Option C — Isolated Playwright Chromium (local demo only)
+
+```bash
+node src/scripts/watch-booking.mjs open
 node src/scripts/watch-booking.mjs watch
 ```
 
-- Connects to the already-open browser via the **Chrome DevTools Protocol** (`chromium.connectOverCDP`) on the same port `open` used.
-- Looks at all open tabs across all contexts. If there's more than one, it lists them and picks the most recently opened; if there's only one (the common case), that's the one it uses. It prints which URL it's watching so you can double check.
-- From that moment on it:
-  1. Logs the live countdown to your terminal (see [Countdown display](#countdown-display) below).
-  2. Waits — with no timeout — for something that reads exactly "Book Now" to appear and look clickable (see [Detection logic](#detection-logic)).
-  3. Fires a desktop notification (via `node-notifier`) and a terminal bell (`\x07`) the instant it appears.
-  4. Unless `--no-click` was passed, glides the mouse there along a human-like curved path and clicks it (see [Human-like mouse movement](#human-like-mouse-movement)).
-  5. Disconnects. (`browser.close()` on a CDP-attached browser only disconnects Playwright — it does **not** close your actual browser window, which stays open however you left it.)
+Uses Playwright's bundled Chromium in its own temp profile — won't touch your daily Chrome.
 
-Nothing in step 2's detection loop runs until you invoke `watch` — the browser sitting there after `open` is completely inert as far as Playwright is concerned, for as long as you want.
+## CLI reference
+
+```
+node src/scripts/watch-booking.mjs open [--base-url <url>] [--cdp-port <port>]
+node src/scripts/watch-booking.mjs open-chrome [--cdp-port <port>] [--url <url>] [--profile default|isolated]
+node src/scripts/watch-booking.mjs list-tabs [--cdp-url <url>] [--cdp-port <port>]
+node src/scripts/watch-booking.mjs watch [options]
+```
+
+| Flag | Applies to | Default | Meaning |
+|---|---|---|---|
+| `--base-url` | `open`, `open-chrome` | `http://localhost:5173` | Starting URL for the launched browser. |
+| `--cdp-port` | all | `9222` | CDP port shorthand for `http://127.0.0.1:<port>`. |
+| `--cdp-url` | `list-tabs`, `watch` | `http://127.0.0.1:9222` | Full CDP endpoint when connecting to your Chrome. |
+| `--url` | `open-chrome` | — | URL to open on launch. |
+| `--profile` | `open-chrome` | `default` | `default` = your Chrome profile; `isolated` = temp profile. |
+| `--tab-index` | `watch` | — | Watch tab at index `n` (see `list-tabs`). |
+| `--url-match` | `watch` | — | Pick first tab whose URL contains substring. |
+| `--all-tabs` | `watch` | off | Watch every tab in parallel; first match wins. |
+| `--text` | `watch` | `"book now"` | Exact phrase to wait for (case-insensitive). |
+| `--no-click` | `watch` | click enabled | Notify only; skip mouse movement and click. |
+| `--idle-move` | `watch` | off | Random micro-movements every 8–20s while waiting. |
+| `--no-stealth` | `watch` | stealth on | Skip anti-detection init scripts. |
+
+## Multi-tab and multi-window workflows
+
+List all open tabs:
+
+```bash
+node src/scripts/watch-booking.mjs list-tabs
+```
+
+Watch a specific tab:
+
+```bash
+node src/scripts/watch-booking.mjs watch --tab-index 0
+node src/scripts/watch-booking.mjs watch --url-match localhost:5173/events
+```
+
+Watch all tabs (race — first to show target wins):
+
+```bash
+node src/scripts/watch-booking.mjs watch --all-tabs
+```
+
+Run two watchers on two separate Chrome instances:
+
+```bash
+# Terminal 1
+node src/scripts/watch-booking.mjs open-chrome --cdp-port 9222
+node src/scripts/watch-booking.mjs watch --cdp-port 9222 --url-match event-a
+
+# Terminal 2
+node src/scripts/watch-booking.mjs open-chrome --cdp-port 9223 --profile isolated
+node src/scripts/watch-booking.mjs watch --cdp-port 9223 --url-match event-b
+```
+
+When multiple tabs are open and no `--tab-index` or `--url-match` is given, the watcher lists all tabs and defaults to the **last** tab, with a warning to pick explicitly.
 
 ## Countdown display
 
-While waiting, the terminal shows a live-updating line like:
+While waiting on the local demo, the terminal shows a live-updating line like:
 
 ```
 Countdown: 00:07
 ```
 
-This is read from whichever `<p>` element's text matches `MM:SS` (the app's `Countdown` component, `client/src/components/Countdown.tsx`), polled once a second purely for a human-readable display. This part is *not* how "Book Now" itself is detected — see below.
+This is read from whichever `<p>` element's text matches `MM:SS` (the app's `Countdown` component), polled once a second for display only. External sites may not have this — the watcher still works via target text detection.
 
 ## Detection logic
 
-The core requirement — "tell me when Book Now appears" — went through a few iterations to close real edge cases, and the final version requires **all three** of the following before it considers the target found:
+Before considering the target found, **all** of the following must hold:
 
-1. **Match by rendered text, not tag name.**
-   Originally this used `button:has-text("Book Now")`, which would silently fail to detect a redesign where "Book Now" becomes a `<div>`, `<span>`, or anything else — a real possibility since nothing forces a clickable control to literally be a `<button>` element. The fix walks every element in `document.querySelectorAll("body *")` and tests its **own** text content against the target phrase, regardless of tag. *(Verified by literally swapping the app's real `<button>` for a plain `<div onClick=...>` with no button semantics at all and confirming detection still fired.)*
+1. **Match by rendered text, not tag name** — walks every element and tests its own text, regardless of tag (`<button>`, `<div>`, etc.).
+2. **Exact match, anchored to the whole element** — `^phrase$` after normalization, so prose mentioning the phrase in passing won't false-positive.
+3. **Element looks interactive** — real `<button>`/`<a>`, `role="button"`/`role="link"`, or `cursor: pointer`.
+4. **Innermost matching element only** — parent wrappers around a matching child are skipped.
 
-2. **Exact match, anchored to the whole element, not a substring.**
-   A naive substring search (`/book now/i` anywhere on the page) has a false-positive problem: if an event's description ever contains flavor text like *"Book Now before it's too late!"*, that substring match would fire the instant the page loads — long before booking actually opens. The fix anchors the pattern (`^...$`, after escaping regex metacharacters) so it only matches an element whose **entire** normalized text equals the phrase exactly. Prose mentioning the phrase in passing essentially never has that. *(Verified with a live test: the phrase was placed in both the event description and an extra decoy paragraph, both visible for the whole waiting-room duration, and the watcher stayed silent throughout — only firing once the real control rendered.)*
+Mechanically this runs in `page.waitForFunction(..., { timeout: 0, polling: "raf" })` — no timeout, RAF polling.
 
-3. **The matched element has to look interactive.**
-   Belt-and-suspenders against a coincidental heading or label that happens to say exactly "Book Now" but isn't clickable: the element must be a real `<button>`/`<a>`, have `role="button"`/`role="link"`, or have a computed `cursor: pointer` style.
-
-4. **Only the innermost matching element counts.**
-   If a parent and a child both satisfy the text match, only the child (the one that doesn't have a descendant also matching) is treated as the target — otherwise a wrapping `<div>` around a `<button>Book Now</button>` would also match and potentially get clicked instead of the actual button.
-
-Mechanically, this all runs inside a single `page.waitForFunction(...)` call with `{ timeout: 0, polling: "raf" }` — Playwright re-evaluates the predicate roughly once per animation frame (via `requestAnimationFrame` inside the browser), which is Playwright's own recommended lightweight polling strategy, not a manual `setInterval` from the Node side. `timeout: 0` means it will wait indefinitely — a waiting room could run for seconds or hours and the script doesn't care.
-
-The phrase to search for defaults to `"book now"` but is configurable:
+Example for the queue page Proceed button:
 
 ```bash
 node src/scripts/watch-booking.mjs watch --text "proceed"
 ```
 
-(useful if you want to watch for the ticket-lock `Proceed` button instead, for example).
-
 ## Human-like mouse movement
 
-When a click is due (default behavior, disable with `--no-click`), the tool doesn't teleport the mouse to the button and fire an instant synthetic click. Instead (`humanMouseMove()` in the script):
+Implemented in `server/src/scripts/lib/human-mouse.mjs`:
 
-- It traces a **cubic Bézier curve** from the current pointer position to the target, with a randomized "bow" offset on the two control points so the path curves rather than going in a straight line.
-- The curve is walked in 20–60 steps (scaled to distance), using an **ease-in-out** timing function, so movement accelerates away from the start and decelerates into the target rather than moving at constant velocity.
-- Each step gets a small random jitter (±0.75px) and a small random delay (4–14ms), so the path isn't perfectly smooth or perfectly timed.
-- The landing point is a **random point inside the button's bounding box** (roughly its middle third), not the exact geometric center — real clicks aren't pixel-perfect.
-- The click itself is `mouse.down()` → a short random pause (40–100ms) → `mouse.up()`, rather than a single instant `.click()` call, so there's realistic press-hold-release timing too.
+- **Position tracking** — remembers last mouse position per tab; starts from viewport center or last known position, not `(0, 0)`.
+- **Cubic Bézier paths** with randomized bow, ease-in-out timing, jitter, and Fitts-like step count scaled to distance.
+- **Overshoot + correction** — 85% of moves overshoot 5–15px past target, pause, then correct (common human pattern).
+- **Pre-click hover drift** — 100–300ms micro-movements near the target before mousedown.
+- **Scroll into view** — if the element is off-screen, smooth-scrolls it into view before clicking.
+- **Hesitation** — ~4% chance of a small extra move before clicking.
+- **Press/hold/release** — `mouse.down()` → 40–100ms → `mouse.up()`, not instant `.click()`.
+- **Idle movement** (`--idle-move`) — occasional random moves while waiting so the session looks active.
 
-This was verified to actually work, not just look plausible: after the mouse movement and click, the browser's URL was confirmed to change to `.../queue` — i.e. the real React `onClick` handler fired, not just a cosmetic mouse animation.
+Caveat: this is CDP synthetic input. Page JavaScript sees genuine mouse events, but your OS cursor does not move on screen.
 
-Caveat: this is synthetic input dispatched to the page via CDP. The web page's JavaScript sees genuine `mousemove`/`mousedown`/`mouseup` events and can't tell the difference from a real user, but your OS-level cursor on screen never actually moves — this doesn't animate your physical mouse pointer.
+## Anti-bot / stealth
 
-## Full CLI reference
+On connect (unless `--no-stealth`), init scripts patch common automation signals:
 
+- `navigator.webdriver` → `undefined`
+- `window.chrome.runtime` present
+- Empty `navigator.plugins` / `navigator.languages` patched
+
+**Best practices for external sites:**
+
+- Use real Chrome with your logged-in profile (`open-chrome` or manual launch with debug port).
+- Do not run headless.
+- Test with `--no-click` first on unfamiliar sites before enabling auto-click.
+- Use `--idle-move` if the site has behavioral analysis.
+- Match a normal viewport; don't resize mid-session.
+
+**Limitations (honest):**
+
+- CDP attach itself can be detected by advanced anti-bot systems — there is no perfect evasion.
+- This tool does not solve CAPTCHAs, proxy rotation, or fingerprint farms.
+- Stealth init scripts help on pages loaded after connect; already-loaded pages may need a refresh to pick them up fully.
+
+## External site example
+
+```bash
+# 1. Start Chrome with debugging (close existing Chrome first if needed)
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222
+
+# 2. Log in, navigate to event waiting room
+
+# 3. Dry run — notify only
+node src/scripts/watch-booking.mjs watch --cdp-url http://127.0.0.1:9222 --url-match ticketmaster --text "get tickets" --no-click
+
+# 4. Full run with human click + idle movement
+node src/scripts/watch-booking.mjs watch --cdp-url http://127.0.0.1:9222 --url-match ticketmaster --text "get tickets" --idle-move
 ```
-node src/scripts/watch-booking.mjs open [--base-url <url>] [--cdp-port <port>]
-node src/scripts/watch-booking.mjs watch [--cdp-port <port>] [--text "<phrase>"] [--no-click]
-```
 
-| Flag | Applies to | Default | Meaning |
-|---|---|---|---|
-| `--base-url` | `open` | `http://localhost:5173` (or `$CLIENT_URL`) | Where the launched browser starts. |
-| `--cdp-port` | both | `9222` | The Chrome DevTools Protocol port used to hand the browser off between the two commands. Change this if you want to run more than one `open`/`watch` pair concurrently (e.g. watching two events side by side) — just use a different port for each pair. |
-| `--text` | `watch` | `"book now"` | The exact phrase to wait for (case-insensitive). |
-| `--no-click` | `watch` | click enabled | Skip the mouse-movement-and-click step; still notifies and stops there. |
+Adjust `--text` to match the exact button label on the target site.
 
 ## Troubleshooting
 
-- **"Couldn't connect to a browser on port 9222"** — you ran `watch` without running `open` first (or the browser from `open` was closed). Run `open` again.
-- **CORS / "Failed to fetch" in the browser** — the server only allows the origin configured in `server/.env` (`CLIENT_ORIGIN`, default `http://localhost:5173`). If Vite had to fall back to a different port (5174, etc.) because 5173 was already taken by something else, the app will fail to load data. Free up port 5173, or update `CLIENT_ORIGIN` and `--base-url` to match.
-- **Multiple tabs open, wrong one picked** — `watch` picks the most recently opened tab when there's more than one; it prints the full list of open tabs and which one it picked, so you can tell immediately if it guessed wrong. Close the extra tabs and rerun `watch` if needed.
-- **Running more than one watcher at once** — give each `open`/`watch` pair its own `--cdp-port` so they don't collide over the same debugging port.
+- **"Couldn't connect to a browser at …"** — Chrome isn't running with `--remote-debugging-port`, or the port is wrong. Run `open`, `open-chrome`, or start Chrome manually with the flag.
+- **CORS / "Failed to fetch" (local demo)** — server `CLIENT_ORIGIN` must match the Vite port. Update `server/.env` and `--base-url` if Vite fell back to 5174.
+- **Wrong tab picked** — run `list-tabs`, then use `--tab-index` or `--url-match`.
+- **Chrome already running without debug flag** — close all Chrome windows, relaunch with the flag, or use `--profile isolated`.
+- **Stealth not applied on current page** — refresh the tab after starting `watch`, or navigate to the target page after the watcher connects.
 
-## Design decisions (why it works this way)
+## Module layout
 
-These came out of an iterative back-and-forth while building the tool — recorded here so the reasoning doesn't get lost:
+```
+server/src/scripts/
+  watch-booking.mjs          CLI entrypoint
+  lib/
+    browser-connect.mjs      CDP connect, tab listing, Chrome launchers
+    human-mouse.mjs          Bézier paths, overshoot, idle movement, click
+    stealth.mjs              Anti-detection init scripts
+    detect-target.mjs        Text-based target detection + countdown display
+```
 
-- **Two separate commands instead of one that navigates for you.** An earlier version had a single command that launched the browser, drove it straight to the event page, and (optionally) prompted "press Enter when ready" inside the same process. That still meant the script picked the destination URL. Splitting into `open` (dumb launcher, exits immediately) and `watch` (connects later, uses whatever tab is currently showing) means the browser is genuinely just a normal browser in between — you can navigate anywhere, for as long as you want, with zero script involvement until you run `watch`.
-- **Isolated profile instead of your real Chrome.** Attaching to your actual daily-driver Chrome via CDP requires fully closing every Chrome window first (the debugging flag only applies at launch) and relaunching with the flag — annoying, and briefly interrupts your normal browsing. Spawning Playwright's bundled Chromium with its own profile directory sidesteps all of that.
-- **Text-based, exact-match, interactivity-checked detection** — see [Detection logic](#detection-logic) above. Each of the three requirements closes a specific failure mode that was found and fixed during development (wrong tag type, false positive from prose, false positive from non-interactive elements with matching text).
+## Design decisions
+
+- **Two (or more) commands instead of one** — you keep full manual control of the browser until you run `watch`.
+- **Real Chrome via CDP** — best fingerprint for external sites; your logins and extensions carry over.
+- **Isolated Playwright Chromium** — still available for quick local demo without touching daily Chrome.
+- **Text-based, exact-match, interactivity-checked detection** — each requirement closes a specific false-positive failure mode found during development.
